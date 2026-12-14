@@ -46,7 +46,8 @@
 | 新增 `qa_prefilter.py` | 丢掉寒暄/确认/表情/链接；用宽松规则找问题；给每个问题带前 2 条 + 后 6 条上下文（遇到下一个问题截断）；按会话切 `qa_slices/*.txt`；大群可 `--max-blocks` 自动拆 |
 | 新增 `qa_merge.py` | 相似问题聚类（相似度 ≥ 0.78）+ 次数累加；**不设高频阈值**，低频全保留；无答复单列「未找到明确答复」；判无关的写 `qa/已过滤.md` 而不是删除；产出 `qa/问答库.md` |
 | 不设白名单 | 业务问题穷举不完；改成模型判断 + 已过滤文档兜底，误杀可捞回 |
-| 重写 SKILL.md / AGENTS.md | 六类"隐性知识"产出 → 问答对契约（question/answer/topic/work_related/confidence/来源），并明确"答复必须可追回原文，不得编造" |
+| 重写 SKILL.md / AGENTS.md | 六类"隐性知识"产出 → 问答对契约（question/answer/topic/kind/confidence/来源），并明确"答复必须可追回原文，不得编造" |
+| 可复用性过滤 | 新增 `kind`（knowledge / coordination / personal / notification）：把时间、人名、单号替换成【】后答复仍成立才算知识；`qa_merge.py` 另有兜底规则把"约时间、点名某人、催办、接龙"移出主表，进 `qa/已过滤.md` |
 | `.gitignore` | 增加 `qa_slices/`、`qa_raw/`、`qa/`、`qa_candidates.jsonl` |
 
 ## 不变量

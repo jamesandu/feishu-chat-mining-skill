@@ -96,7 +96,7 @@ python scripts/qa_prefilter.py --in merged.jsonl --out qa_candidates.jsonl --sli
 - 找出像问题的消息（含 `?` 或"怎么 / 能不能 / 多少 / 多久 / 什么时候 / 吗$"等，宽松规则）
 - 给每个问题带上前后文：前 2 条（10 分钟内）+ 后 6 条（30 分钟内），遇到下一个问题就截断
 
-**不做工作相关性判断**——白名单穷举不了，交给 Step 5 的模型，且判为无关的会单独存档而不是删除。
+**不做可复用性判断**——"这是知识还是临时协调"交给 Step 5 的模型判 `kind`；判非知识的单独存档而不是删除，`qa_merge.py` 还会对明显的一次性问法（约时间、点名某人）兜底。
 
 产物：
 - `qa_candidates.jsonl`：一条候选一行
@@ -111,7 +111,7 @@ python scripts/qa_prefilter.py --in merged.jsonl --out qa_candidates.jsonl --sli
 **输出契约**（每行一个 JSON，不要包代码块、不要解释文字）：
 
 ```json
-{"question":"未开课的学员能退费吗","answer":"可以，走教务审批，材料带身份证","topic":"退费续费转班","work_related":true,"relevance_reason":"","asker_role":"未知","answer_role":"未知","confidence":"high","chat":"教务支持群","date":"2026-09-12"}
+{"question":"未开课的学员能退费吗","answer":"可以，走教务审批，材料带身份证","topic":"退费续费转班","kind":"knowledge","reason":"","asker_role":"未知","answer_role":"未知","confidence":"high","chat":"教务支持群","date":"2026-09-12"}
 ```
 
 字段规则：
@@ -121,16 +121,22 @@ python scripts/qa_prefilter.py --in merged.jsonl --out qa_candidates.jsonl --sli
 | `question` | 提问原话（去掉"请问"这类前缀可，但不要改写意思） |
 | `answer` | **上下文里的原话或紧贴原话的压缩**，不得编造；没有明确答复就留空 |
 | `topic` | 固定枚举：课程 / 排课 / 学员学习 / 家长沟通 / 退费续费转班 / 教师授课 / 教师备课教研 / 系统操作 / 流程制度 / 其他 |
-| `work_related` | true / false；判 false 必须写 `relevance_reason` |
+| `kind` | `knowledge`（可复用知识）/ `coordination`（一次性协调）/ `personal`（私人）/ `notification`（单向通知）；非 knowledge 必须写 `reason` |
 | `confidence` | high / medium / missing（没有答复就是 missing） |
 | `chat` / `date` | 块头的会话名、问题日期 `YYYY-MM-DD` |
 
-**判断工作相关**：标准是"这个问题会不会有人想再问一次、需要一个标准答复"，而不是命中某个词。课程、排课、学员学习、家长沟通、退费续费转班、教师授课/备课/教研、系统操作、流程制度都算；私人生活、闲聊、饭局、红包、投票、广告、纯通知不算。
+**判断"这是不是知识"**（唯一标准）：把问题里的时间、人名、单号替换成【】，答复还成立吗？
+
+- 成立 → `knowledge`（"未开课的学员能退费吗"换成任何学员都成立）
+- 只剩"可以 / 不行 / 好的"，或必须知道具体是谁、哪天 → `coordination`（"明天晚上九点可以吗"、"后台有徐晓文，她上不了吗"）
+- 私人 → `personal`；公告 / 单向通知 → `notification`
+
+不要按关键词命中判，也不要因为出现在工作群里就判 knowledge。
 
 **其它硬要求**：
 1. 一个问题被多人回答 → 每个有效答复各输出一行；完全相同答复只输出一次
 2. 上下文里没有正面回答 → `answer:""`、`confidence:"missing"`，不要推测
-3. 无关问题也要输出（`work_related:false`），由脚本归档，**不要自己删**
+3. 非 knowledge 的也要输出（`kind: coordination/personal/notification` + `reason`），由脚本归档，**不要自己删**
 4. 不要合并相似问题——去重、计数交给 `qa_merge.py`
 5. 人工润色禁止：答复要能追回聊天原文
 
@@ -141,7 +147,7 @@ python scripts/qa_merge.py --dir qa_raw --out qa/问答库.md --dropped qa/已�
 ```
 
 做的事：
-- 丢弃 `work_related:false` → 写进 `qa/已过滤.md` 备查（不直接删，误杀可捞回）
+- 两道过滤：`kind != knowledge`；以及兜底规则（时间约定 / 点名某人 / 催办 / 接龙）→ 都写进 `qa/已过滤.md` 备查，不直接删（`--keep-all` 可关兜底）
 - 相似问题聚类合并（文本相似度 ≥ 0.78，或一个包含另一个），出现次数累加
 - **不设高频阈值**：所有问题都保留，`出现次数` 只用于排序和判断轻重
 - 没有答复的问题单独列到「未找到明确答复」，供人工补答
@@ -151,7 +157,7 @@ python scripts/qa_merge.py --dir qa_raw --out qa/问答库.md --dropped qa/已�
 
 | # | 问题 | 处理 |
 |---|---|---|
-| 1 | 白名单穷举不了 | 不设白名单；模型判断 + `qa/已过滤.md` 兜底，误杀可捞回 |
+| 1 | 白名单穷举不了 | 不设白名单；按"换个人、换一天还成立吗"判 `kind`，非知识的进 `qa/已过滤.md` |
 | 2 | 低频问题被过滤 | 不设阈值，全部保留，只标次数 |
 | 3 | 一个群候选太多 | `qa_prefilter.py --max-blocks 300` 自动拆文件 |
 | 4 | 上下文混入无关消息 | 以"下一个问题"为断点截断；prompt 里要求只取直接回答 |
@@ -159,6 +165,7 @@ python scripts/qa_merge.py --dir qa_raw --out qa/问答库.md --dropped qa/已�
 | 6 | 拉完 0 条却"成功" | 0 条 → 退出码 5；一切按 `ok == true` 判定 |
 | 7 | 受限沙箱里跑 | 报 `failed to acquire key storage lock`，换普通桌面终端 |
 | 8 | `--as bot` 拉私聊 | 空成功不报错；私聊必须 user 身份 |
+| 9 | 约时间/点名某人被抽成问答 | `kind` 判定 + 兜底规则双道过滤；这类进 `qa/已过滤.md`，不进主表 |
 
 ## 脚本清单
 
