@@ -35,7 +35,7 @@ description: Mine all Feishu group chats and p2p private messages within a time 
 软条件：
 
 3. 知道这个账号属于哪个团队（决定切片方式和"哪些群值得挖"）
-4. 有 1~2 个拍板人姓名（这两个人的私聊增量价值最大）
+4. （可选）想只抓少数人的私聊，准备 1~2 个姓名；不填默认抓全部真实人——通常不用填
 
 ## Step 0 — 环境自举（必须先跑）
 
@@ -101,7 +101,7 @@ python scripts/fetch_groups.py --months 6 --outdir msgs
 python scripts/fetch_p2p.py --months 6 --outdir p2p6m
 ```
 
-**只抓核心拍板人**（更快、噪音更少）：
+**只抓指定的人**（可选，省时间）：
 
 ```powershell
 python scripts/fetch_p2p.py --months 6 --outdir p2p6m --cores "张三,李四" --only-cores
@@ -130,8 +130,8 @@ python scripts/split_by_theme.py merged.jsonl --interactive --outdir analysis
 ```json
 {
   "slices": [
-    {"name": "A_主题X", "chat_keywords": ["拍板人A [私聊]", "主题X群"]},
-    {"name": "B_主题Y", "chat_keywords": ["拍板人B [私聊]", "主题Y群"]}
+    {"name": "A_主题X", "chat_keywords": ["张三 [私聊]", "主题X群"]},
+    {"name": "B_主题Y", "chat_keywords": ["李四 [私聊]", "主题Y群"]}
   ]
 }
 ```
@@ -144,7 +144,7 @@ python scripts/split_by_theme.py merged.jsonl --config slices.json --outdir anal
 
 **分片原则**：
 - 每个分片给一个 agent 读，避免重叠导致各说各话
-- **核心拍板人单独一个分片**——一个人的私聊就能有 2000 条消息
+- **私聊量大的一个人单独一个分片**——有人一个人就有 2000 条消息，按量拆，不按职级拆
 - 群聊和同名的私聊**放到同一个分片**，agent 自然会对比"群聊口径 vs 私聊真相"
 
 ## Step 5 — 多 agent 提炼
@@ -152,7 +152,7 @@ python scripts/split_by_theme.py merged.jsonl --config slices.json --outdir anal
 并发上限 5，超过 5 个分片分两批。每个 agent 的 prompt 必须包含：
 
 1. **输入文件绝对路径** + 行数估计
-2. **明确的输出结构**（5~6 个 section）
+2. **明确的输出结构**，固定六块：任务清单（会遇到哪些事+怎么判定）/ 实际话术（原话）/ 规则空白（SOP 没写或打架的地方实际怎么办）/ 已知坑（会出错要绕开的地方）/ 分工边界（几方各管到哪）/ 来源（日期+会话名）
 3. **只写增量**："已有 SOP 文档里已有的不要重复，只写这个分片独有的内容"
 4. **每条标注来源**（日期 + 会话名）
 5. **重点问题**："群聊公开口径 vs 私聊实际做法的差异必须显式列出来"

@@ -8,8 +8,8 @@
 slices.json 结构：
 {
   "slices": [
-    {"name": "A_主题X", "chat_keywords": ["拍板人A [私聊]", "主题X群"]},
-    {"name": "B_主题Y", "chat_keywords": ["拍板人B [私聊]", "群聊关键词"]}
+    {"name": "A_主题X", "chat_keywords": ["张三 [私聊]", "主题X群"]},
+    {"name": "B_主题Y", "chat_keywords": ["李四 [私聊]", "群聊关键词"]}
   ]
 }
 

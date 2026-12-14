@@ -9,7 +9,7 @@
   python scripts/fetch_p2p.py --months 6 --outdir p2p6m --all
 
 与旧版的区别：
-  - 拍板人名单可以用 --cores 传，不必改脚本顶部
+  - 只想抓部分人时用 --cores 传姓名，不必改脚本顶部
   - 调用前先定位 lark-cli 并检查 user 身份
   - 错误立刻报出；0 条消息 → 退出码 5
 """
@@ -29,7 +29,7 @@ NOISE_KEYWORDS = ["助手", "团队", "中心", "工作通知", "安全", "智�
                   "服务", "通知", "飞书文档", "妙搭", "审批", "工单"]
 
 # 占位符：--only-cores 时会提示必须换成真实姓名
-CORE_PEOPLE = ["拍板人A", "拍板人B", "技术对接人C", "业务负责人D"]
+CORE_PEOPLE = ["同事A", "同事B", "对接人C", "业务负责人D"]
 PLACEHOLDERS = set(CORE_PEOPLE)
 
 
@@ -105,8 +105,8 @@ def main():
     ap.add_argument("--end", help="显式结束时间")
     ap.add_argument("--outdir", default="p2p6m")
     ap.add_argument("--as", dest="as_mode", default="user", choices=["user", "bot"])
-    ap.add_argument("--only-cores", action="store_true", help="只抓拍板人")
-    ap.add_argument("--cores", help="逗号分隔的拍板人姓名，覆盖脚本顶部 CORE_PEOPLE")
+    ap.add_argument("--only-cores", action="store_true", help="只抓 --cores 名单里的人（可选）")
+    ap.add_argument("--cores", help="逗号分隔的姓名，覆盖脚本顶部 CORE_PEOPLE")
     ap.add_argument("--all", action="store_true", help="不做机器人过滤，全量拉")
     args = ap.parse_args()
 
