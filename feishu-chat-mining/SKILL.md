@@ -1,87 +1,67 @@
 ---
 name: feishu-chat-mining
-description: Mine all Feishu group chats and p2p private messages within a time window from a target account, extract operational tacit knowledge, and merge into a bot KB. Use when the user asks to scrape Feishu chats for an agent KB, refresh a task library after chat collection, or mine an account's full conversation history for real workflow knowledge. Self-bootstraps lark-cli: locates the binary, checks/establishes the logged-in identity via device-flow QR login, verifies scopes, and fails loudly when no data was pulled. Do not use for one-off chat reads or LLM-side summarization without first writing the message files.
+description: Mine Feishu group chats and p2p messages for question-answer pairs — what business/sales/class-advisor or teacher-side colleagues actually ask, and how it was actually answered — then merge duplicates and emit a Markdown Q&A library for building a business/teacher support bot. Self-bootstraps lark-cli (locate binary, device-flow login, scope check), filters greetings and non-questions, pairs each question with its surrounding replies, marks work-irrelevant items for review instead of deleting them, and keeps low-frequency questions. Use when the user asks to build or refresh a Q&A/FAQ knowledge base from Feishu chat history. Do not use for one-off chat reads or generic knowledge mining.
 ---
 
-# Feishu Chat Mining
+# Feishu Chat Mining（问答版）
 
-**通用版**：给定一个目标飞书账号和时间范围，自动拉取该账号**全部群聊 + 全部真实人私聊**，按主题分片后让多 agent 提炼增量知识，最终合并进 bot 知识库或产出结构化的任务类型库。
+从飞书聊天记录里抽出**"谁问了什么 → 实际怎么回的"**，合并重复问题，产出一份 Markdown 问答库，用来搭业务/教师问答机器人。
 
-适用场景（不限业务、不限平台）：
-- 为某业务团队（教务、运营、销售、客服、产品）的飞书问答机器人补知识库
-- 定期刷新"任务类型库 + 真实口径 + 灰色地带 + 话术模板"
-- 从聊天里找出 SOP 没写的真实执行方式、临时绕过、三方博弈
-- 把"群聊口径 vs 私聊真相"的差异系统化
+产出不是"文档总结"，是一条条可核对的问答对：
 
-## 身份模型（先读这段，它决定这个 skill 能不能跑）
+```
+### 未开课的学员能退费吗
+- 出现次数：7
+- 答复：可以，走教务审批，材料带身份证
+- 来源：教务支持群 2026-09-12
+```
+
+## 适用场景
+
+- 给业务侧（销售 / 班主任）、教师侧搭问答 bot，需要真实问法和真实答复
+- 运营 / 教师运营定期刷新问题库，看最近又在问什么
+- 找出"被问过但没人正面回答"的问题（人工补答）
+
+## 身份模型（先读这段）
 
 这个 skill **不绑定任何具体的人**。仓库里没有姓名、open_id、app_id、token。
 
-真正决定"挖谁的聊天"的是 **lark-cli 当前登录的 user 身份**：
+真正决定"挖谁的聊天"的是 **lark-cli 当前登录的 user 身份**：谁登录就挖谁可见的群和私聊；想读别人的聊天，只能由那个人自己扫码登录。没有绕过路径。
 
-- 谁登录，就挖谁的群聊和私聊；
-- 换一台机器、换一个账号，只要在**新机器上用目标账号完成登录**，skill 就能跑；
-- 想挖别人的聊天 = 让那个人授权（他自己扫码登录，或把他的 lark-cli 登录态给你）。**没有绕过路径**——`--as user` 读到的是 token 所属用户可见的消息，不是"任何人"的消息。
-
-所以正确顺序永远是：**先确认身份 → 再拉数据**（Step 0）。
+所以正确顺序：**先确认身份，再拉数据**（Step 0）。
 
 ## 前置条件
 
-硬条件只有两条：
+1. 本机有 `lark-cli`（PATH / WorkBuddy / Trae 插件 / `LARK_CLI_BIN`，脚本会自动找）
+2. 该 `lark-cli` 能用 user 身份调通 `im` 域
+3. Python 3.8+（只用标准库）
 
-1. 本机有 `lark-cli`（PATH / WorkBuddy / Trae 插件 / `LARK_CLI_BIN` 任一路径，脚本会自动找）
-2. 该 `lark-cli` 能用 **user 身份**调通 `im` 域（登录态可能是别人的，Step 0 会告诉你到底是谁）
-
-软条件：
-
-3. 知道这个账号属于哪个团队（决定切片方式和"哪些群值得挖"）
-4. （可选）想只抓少数人的私聊，准备 1~2 个姓名；不填默认抓全部真实人——通常不用填
-
-## Step 0 — 环境自举（必须先跑）
+## Step 0 — 环境自举
 
 ```powershell
 cd feishu-chat-mining
 python scripts/ensure_env.py --check
 ```
 
-退出码直接对应下一步动作：
-
 | 退出码 | 含义 | 下一步 |
 |---|---|---|
-| 0 | CLI + user 身份 + scope 全就绪 | 直接进 Step 1 |
-| 3 | 有 CLI，但 user 身份不可用 | 走下面的扫码登录 |
-| 4 | 找不到 lark-cli | 按提示安装（WorkBuddy 飞书连接器 / Trae 飞书插件 / `npx skills add larksuite/cli -g -y`） |
-| 6 | 已登录但 scope 不够 | 重新 `--login` 增量补 `im` scope |
+| 0 | 就绪 | 进 Step 1 |
+| 3 | 需要登录 | 走下面扫码 |
+| 4 | 找不到 lark-cli | 按提示安装 |
+| 6 | scope 不足 | `--login` 增量补 |
 
-### 扫码登录（device-flow，分两轮）
-
-**第一轮**：发起授权，把链接和二维码发给用户。
+### 扫码（两轮，不要同轮阻塞）
 
 ```powershell
-python scripts/ensure_env.py --login
-# 机器可读版：python scripts/ensure_env.py --login --json
+python scripts/ensure_env.py --login          # 出链接 + 二维码，立刻返回
+python scripts/ensure_env.py --complete <device_code>   # 用户确认后再跑
 ```
 
-输出里包含 `verification_url`、二维码文件 `qr-login.png` 和 `device_code`。把 **URL 原样**（不要改动、不要重新编码）发给用户，再附图。数字 `expires_in` 是有效期（默认 600 秒）。
-
-**第二轮**：用户确认已在飞书里点过"同意"后，收尾。
-
-```powershell
-python scripts/ensure_env.py --complete <device_code>
-```
-
-**所有脚本共用参数**：
-
-```
---months N     往前 N 个月（默认 6）
---start/--end  显式指定起止时间（ISO 8601，覆盖 --months）
---outdir       输出目录
---as user|bot  身份（默认 user；bot 只能读 bot 已加入的群，读不到任何私聊）
-```
+把 `verification_url` **原样**发给用户（不要改、不要编码），再发二维码 `qr-login.png`。
 
 ## Step 1 — 发现会话
 
-脚本内部会自动发现，无需手工跑；要手工看：
+脚本自动发现，手工查看：
 
 ```powershell
 lark-cli im +chat-list --types=p2p,group --as user --format json --page-all --page-limit 100
@@ -89,103 +69,112 @@ lark-cli im +chat-list --types=p2p,group --as user --format json --page-all --pa
 
 ## Step 2 — 拉取消息
 
-**群聊**（自动发现所有 group）：
-
 ```powershell
 python scripts/fetch_groups.py --months 6 --outdir msgs
-```
-
-**全部真实人私聊**（自动过滤机器人/助手/通知）：
-
-```powershell
 python scripts/fetch_p2p.py --months 6 --outdir p2p6m
 ```
 
-**只抓指定的人**（可选，省时间）：
+参数：`--months N`（默认 6）、`--start/--end`（显式时间）、`--outdir`、`--as user|bot`（默认 user）
+只想抓部分人的私聊：`--cores "张三,李四" --only-cores`（可选，省时间）。
 
-```powershell
-python scripts/fetch_p2p.py --months 6 --outdir p2p6m --cores "张三,李四" --only-cores
-```
-
-## Step 3 — 合并与去重
+## Step 3 — 合并去重
 
 ```powershell
 python scripts/merge_all.py --groups msgs --p2p p2p6m --out merged.jsonl
 ```
 
-输出字段：`chat_id / chat_name / source(group|p2p) / create_time / sender_name / content / msg_type`
+字段：`chat_id / chat_name / source / create_time / sender_name / content / msg_type`
 
-脚本会自动打印 TOP 20 chat，方便判断应该怎么分片。
-
-## Step 4 — 按主题/角色分片
-
-**交互式**（给 agent 看 TOP 30 chat 后直接输入分片关键词）：
+## Step 4 — 筛问题 + 配上下文
 
 ```powershell
-python scripts/split_by_theme.py merged.jsonl --interactive --outdir analysis
+python scripts/qa_prefilter.py --in merged.jsonl --out qa_candidates.jsonl --slices qa_slices
 ```
 
-**配置文件**（下次复用）：写一个 `slices.json`：
+做三件事：
+- 丢掉寒暄确认（"好的 / 收到 / 谢谢 / 在吗"）、纯表情、链接、文件
+- 找出像问题的消息（含 `?` 或"怎么 / 能不能 / 多少 / 多久 / 什么时候 / 吗$"等，宽松规则）
+- 给每个问题带上前后文：前 2 条（10 分钟内）+ 后 6 条（30 分钟内），遇到下一个问题就截断
+
+**不做工作相关性判断**——白名单穷举不了，交给 Step 5 的模型，且判为无关的会单独存档而不是删除。
+
+产物：
+- `qa_candidates.jsonl`：一条候选一行
+- `qa_slices/<会话名>.txt`：按会话分组，给 agent 读
+
+会话很大时自动拆：`--max-blocks 300`。
+
+## Step 5 — 多 agent 抽问答对
+
+把 `qa_slices/*.txt` 分给多个 agent，并发 ≤ 5。每个 agent 读一个文件，输出 `qa_raw/<同名>.jsonl`。
+
+**输出契约**（每行一个 JSON，不要包代码块、不要解释文字）：
 
 ```json
-{
-  "slices": [
-    {"name": "A_主题X", "chat_keywords": ["张三 [私聊]", "主题X群"]},
-    {"name": "B_主题Y", "chat_keywords": ["李四 [私聊]", "主题Y群"]}
-  ]
-}
+{"question":"未开课的学员能退费吗","answer":"可以，走教务审批，材料带身份证","topic":"退费续费转班","work_related":true,"relevance_reason":"","asker_role":"未知","answer_role":"未知","confidence":"high","chat":"教务支持群","date":"2026-09-12"}
 ```
 
-然后：
+字段规则：
+
+| 字段 | 取值 |
+|---|---|
+| `question` | 提问原话（去掉"请问"这类前缀可，但不要改写意思） |
+| `answer` | **上下文里的原话或紧贴原话的压缩**，不得编造；没有明确答复就留空 |
+| `topic` | 固定枚举：课程 / 排课 / 学员学习 / 家长沟通 / 退费续费转班 / 教师授课 / 教师备课教研 / 系统操作 / 流程制度 / 其他 |
+| `work_related` | true / false；判 false 必须写 `relevance_reason` |
+| `confidence` | high / medium / missing（没有答复就是 missing） |
+| `chat` / `date` | 块头的会话名、问题日期 `YYYY-MM-DD` |
+
+**判断工作相关**：标准是"这个问题会不会有人想再问一次、需要一个标准答复"，而不是命中某个词。课程、排课、学员学习、家长沟通、退费续费转班、教师授课/备课/教研、系统操作、流程制度都算；私人生活、闲聊、饭局、红包、投票、广告、纯通知不算。
+
+**其它硬要求**：
+1. 一个问题被多人回答 → 每个有效答复各输出一行；完全相同答复只输出一次
+2. 上下文里没有正面回答 → `answer:""`、`confidence:"missing"`，不要推测
+3. 无关问题也要输出（`work_related:false`），由脚本归档，**不要自己删**
+4. 不要合并相似问题——去重、计数交给 `qa_merge.py`
+5. 人工润色禁止：答复要能追回聊天原文
+
+## Step 6 — 生成问答库
 
 ```powershell
-python scripts/split_by_theme.py merged.jsonl --config slices.json --outdir analysis
+python scripts/qa_merge.py --dir qa_raw --out qa/问答库.md --dropped qa/已过滤.md
 ```
 
-**分片原则**：
-- 每个分片给一个 agent 读，避免重叠导致各说各话
-- **私聊量大的一个人单独一个分片**——有人一个人就有 2000 条消息，按量拆，不按职级拆
-- 群聊和同名的私聊**放到同一个分片**，agent 自然会对比"群聊口径 vs 私聊真相"
-
-## Step 5 — 多 agent 提炼
-
-并发上限 5，超过 5 个分片分两批。每个 agent 的 prompt 必须包含：
-
-1. **输入文件绝对路径** + 行数估计
-2. **明确的输出结构**，固定六块：任务清单（会遇到哪些事+怎么判定）/ 实际话术（原话）/ 规则空白（SOP 没写或打架的地方实际怎么办）/ 已知坑（会出错要绕开的地方）/ 分工边界（几方各管到哪）/ 来源（日期+会话名）
-3. **只写增量**："已有 SOP 文档里已有的不要重复，只写这个分片独有的内容"
-4. **每条标注来源**（日期 + 会话名）
-5. **重点问题**："群聊公开口径 vs 私聊实际做法的差异必须显式列出来"
-
-## Step 6 — 增量合并进知识库
-
-patch 文件追加到对应 KB 文档末尾，同时更新 bot 的关键词路由。
+做的事：
+- 丢弃 `work_related:false` → 写进 `qa/已过滤.md` 备查（不直接删，误杀可捞回）
+- 相似问题聚类合并（文本相似度 ≥ 0.78，或一个包含另一个），出现次数累加
+- **不设高频阈值**：所有问题都保留，`出现次数` 只用于排序和判断轻重
+- 没有答复的问题单独列到「未找到明确答复」，供人工补答
+- 输出一份 Markdown：按主题分节，每题含出现次数、答复、其他说法、来源、置信度
 
 ## 常见坑
 
 | # | 问题 | 处理 |
 |---|---|---|
-| 1 | **私聊量 >> 群聊量** | 强依赖内部协作的团队，私聊是群聊的 2~3 倍，而且是真实口径 |
-| 2 | 拉完 0 条却显示成功 | 新版已杜绝：0 条 → 退出码 5；一切以 `ok == true` 判定，不看 `code == 0` |
-| 3 | p2p 会话名里有"助手/机器人"等系统通知 | 已在 `NOISE_KEYWORDS` 里自动过滤，`--all` 可关闭过滤 |
-| 4 | page-limit 不够 | 6 个月至少 `--page-limit 25` |
-| 5 | agent 把公开 SOP 又抄一遍 | prompt 里必须说"只做增量，不要重复已知内容" |
-| 6 | 在受限沙箱 / 无桌面会话里跑 | 会报 `failed to acquire key storage lock`：lark-cli 需要正常桌面会话的 keystore，换普通终端跑 |
-| 7 | 用 `--as bot` 拉私聊 | 拿不到任何私聊（空成功，不报错），私聊必须 `--as user` |
+| 1 | 白名单穷举不了 | 不设白名单；模型判断 + `qa/已过滤.md` 兜底，误杀可捞回 |
+| 2 | 低频问题被过滤 | 不设阈值，全部保留，只标次数 |
+| 3 | 一个群候选太多 | `qa_prefilter.py --max-blocks 300` 自动拆文件 |
+| 4 | 上下文混入无关消息 | 以"下一个问题"为断点截断；prompt 里要求只取直接回答 |
+| 5 | 答复是模型编的 | 要求可追回原文；`confidence` 标 missing 的不进正表 |
+| 6 | 拉完 0 条却"成功" | 0 条 → 退出码 5；一切按 `ok == true` 判定 |
+| 7 | 受限沙箱里跑 | 报 `failed to acquire key storage lock`，换普通桌面终端 |
+| 8 | `--as bot` 拉私聊 | 空成功不报错；私聊必须 user 身份 |
 
 ## 脚本清单
 
 | 文件 | 作用 |
 |---|---|
-| `scripts/ensure_env.py` | 环境自举：体检 / 发起登录 / 收尾 / 生成二维码 |
-| `scripts/_env.py` | 共享：定位 CLI、判定身份、device-flow、scope 校验、信封解析 |
-| `scripts/fetch_groups.py` | 发现群聊 + 拉取消息 |
-| `scripts/fetch_p2p.py` | 发现 p2p + 过滤机器人 + 拉取（支持 `--only-cores`） |
-| `scripts/merge_all.py` | 合并群聊+私聊+去重 → jsonl |
-| `scripts/split_by_theme.py` | 按分片配置或交互式切成 .txt |
+| `scripts/ensure_env.py` | Step 0：体检 / 登录 / 二维码 |
+| `scripts/_env.py` | 共享：定位 CLI、身份判定、scope 校验、信封解析 |
+| `scripts/fetch_groups.py` | 群聊 |
+| `scripts/fetch_p2p.py` | 私聊（自动过滤机器人会话） |
+| `scripts/merge_all.py` | 合并去重 |
+| `scripts/qa_prefilter.py` | 筛问题 + 配上下文 + 按会话切片 |
+| `scripts/qa_merge.py` | 聚类计数 + 生成 Markdown 问答库 |
+| `scripts/split_by_theme.py` | 可选：按主题手动分片（大项目才用） |
 
 ## 隐私边界
 
-- 拉下来的 `msgs/`、`p2p6m/`、`analysis/`、`merged.jsonl` 全部在 `.gitignore` 里，**不要提交**
-- 上 GitHub / 分享前清理：真实姓名、chat_id / open_id、IP / 内网域名、内部系统链接
-- 登录态属于操作者本人：别人拿到这个 skill 也只能读**他自己**可见的聊天
+- `msgs/`、`p2p6m/`、`qa_slices/`、`qa/`、`merged.jsonl` 都在 `.gitignore` 里，不要提交
+- 分享前清理：真实姓名、chat_id / open_id、内网域名、内部系统链接
+- 登录态属于操作者本人，仓库不含任何凭据

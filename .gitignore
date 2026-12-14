@@ -2,7 +2,11 @@
 msgs/
 p2p6m/
 analysis/
+qa_slices/
+qa_raw/
+qa/
 merged.jsonl
+qa_candidates.jsonl
 *.jsonl
 _names.json
 qr-login.png

@@ -1,49 +1,70 @@
-# feishu-chat-mining-skill
+# 飞书聊天 → 业务/教师问答库
 
-把飞书里一个账号的**群聊 + 真实人私聊**按时间窗口拉下来，分片、提炼成可复用的业务知识（任务类型库、真实口径、话术模板、灰色地带），最后合并进 bot 知识库。
+从飞书群聊和一对一私聊里，抽出**"谁问了什么、当时怎么回的"**，合并重复问题，产出一份 Markdown 问答库，用来搭业务（销售/班主任）和教师侧的问答机器人。
 
-适用于：给团队问答机器人补知识、定期刷新"真实做法"、找出 SOP 里没写的执行细节。
+输出长这样：
+
+```markdown
+## 退费续费转班
+
+### 1. 未开课的学员能退费吗
+
+- 出现次数：7
+- 答复：可以，走教务审批，材料带身份证
+- 来源：教务支持群 2026-09-12；教务支持群 2026-10-03
+- 置信度：high
+```
+
+另外会生成 `qa/已过滤.md`（模型判为与工作无关的问题，存档备查，不删除）和「未找到明确答复」章节。
 
 ## 它不绑定任何人
 
-仓库里没有姓名、open_id、app_id 或 token。**挖谁的聊天取决于 lark-cli 当前登录的 user 身份**：
-
-- 谁登录，就挖谁；
-- 换人用 = 让那个人自己扫码登录一次，不用改代码；
-- 想读别人的聊天，只能由那个人授权（他自己的登录态）。`--as user` 读到的是 token 持有者可见的消息，不存在"任意人"模式。
+仓库里没有姓名、open_id、app_id 或 token。**挖谁的聊天取决于 lark-cli 当前登录的 user 身份**：谁登录就挖谁可见的聊天；换人用 = 让对方自己扫码登录一次，不用改代码。
 
 ## 依赖
 
-1. **lark-cli**（飞书官方 CLI，MIT）。任选一种方式获得：
+1. **lark-cli**（飞书官方 CLI）。任选一种方式获得：
    - 装了 **Trae**：启用「飞书」插件
    - 装了 **WorkBuddy**：装「飞书」连接器
    - 都没有：`npx skills add larksuite/cli -g -y`（需要 Node）
-   - 已装但不在 PATH：设 `LARK_CLI_BIN` 指向可执行文件
-2. **Python 3.9+**（只用标准库）
-3. 一个**能登录飞书**的账号（要在手机/浏览器里确认授权）
+   - 已装但不在 PATH：设 `LARK_CLI_BIN`
+2. **Python 3.8+**（只用标准库）
 
-## 三步跑起来
+## 跑起来
 
 ```powershell
 cd feishu-chat-mining
 
-# 1. 体检：CLI 在不在、当前登录的是谁、权限够不够
+# 0. 体检：CLI 在不在、当前登录的是谁、权限够不够
 python scripts/ensure_env.py --check
-
-# 2. 若提示未登录：发起授权，把链接/二维码发给操作人，对方确认后收尾
-python scripts/ensure_env.py --login
+python scripts/ensure_env.py --login     # 若提示未登录：出链接 + 二维码
 python scripts/ensure_env.py --complete <device_code>
 
-# 3. 拉数据 → 合并 → 分片
+# 1. 拉数据
 python scripts/fetch_groups.py --months 6 --outdir msgs
 python scripts/fetch_p2p.py    --months 6 --outdir p2p6m
+
+# 2. 合并 + 筛问题（自动配前后文，按会话切片）
 python scripts/merge_all.py    --groups msgs --p2p p2p6m --out merged.jsonl
-python scripts/split_by_theme.py merged.jsonl --interactive --outdir analysis
+python scripts/qa_prefilter.py --in merged.jsonl --out qa_candidates.jsonl --slices qa_slices
+
+# 3. 多 agent 读 qa_slices/*.txt → 输出 qa_raw/*.jsonl
+
+# 4. 合并成问答库
+python scripts/qa_merge.py --dir qa_raw --out qa/问答库.md --dropped qa/已过滤.md
 ```
 
-然后把 `analysis/*.txt` 分给多个 agent 读，每个产出 `patch_*.md`，再合并进知识库。
+问答对的字段和判断规则见 `AGENTS.md` 的 Step 4（给 agent 的执行契约）。
 
-## 退出码（判断是否真的成功）
+## 设计上的三个选择
+
+| 选择 | 原因 |
+|---|---|
+| **不设白名单** | 业务问题列不全；改成模型判断 + `已过滤.md` 兜底，误杀可捞回 |
+| **不切高频/低频** | 低频问题也可能关键；次数只用于排序，不用于淘汰 |
+| **答复必须可追原文** | 模型润色过的答案不能直接进知识库；没答复的单独列出人工补 |
+
+## 退出码
 
 | 退出码 | 含义 |
 |---|---|
@@ -51,31 +72,31 @@ python scripts/split_by_theme.py merged.jsonl --interactive --outdir analysis
 | 2 | 参数或调用错误 |
 | 3 | 需要登录 |
 | 4 | 找不到 lark-cli |
-| 5 | **一条数据都没拉到**（不是成功！） |
+| 5 | **一条数据都没拉到 / 没有问答对**（不是成功） |
 | 6 | 已登录但权限不足 |
-
-旧版最危险的坑是"空成功"：lark-cli 报错时脚本写了个空 JSON 还返回 0，下游全静默。新版所有调用都按 `ok == true` 判定，0 条数据直接以退出码 5 结束。
 
 ## 隐私
 
-- 拉下来的数据落在 `msgs/`、`p2p6m/`、`analysis/`、`merged.jsonl`，已在 `.gitignore`
-- 分享或上传前请清理真实姓名、chat_id/open_id、内网域名等信息
-- 登录态属于操作者本人，这个仓库不含任何凭据
+- 拉下来的数据（`msgs/`、`p2p6m/`、`qa_slices/`、`qa/`、`merged.jsonl`）都在 `.gitignore` 里
+- 分享前清理真实姓名、chat_id/open_id、内网域名
+- 登录态属于操作者本人，仓库不含任何凭据
 
 ## 目录
 
 ```
-AGENTS.md                     agent 通用入口（7 步流程 + 常见坑）
-CHANGES.md                    相对旧版的改动
+AGENTS.md               agent 通用入口（6 步流程 + 问答对契约 + 常见坑）
+CHANGES.md              相对旧版的改动
 feishu-chat-mining/
-├── SKILL.md                  skill 定义（Step 0 环境自举 + 6 步流程）
+├── SKILL.md            skill 定义
 └── scripts/
-    ├── ensure_env.py         体检 / 登录 / 二维码
-    ├── _env.py               共享：CLI 定位、身份判定、scope 校验
-    ├── fetch_groups.py       群聊
-    ├── fetch_p2p.py          私聊
-    ├── merge_all.py          合并去重
-    └── split_by_theme.py     分片
+    ├── ensure_env.py   体检 / 登录 / 二维码
+    ├── _env.py         共享：CLI 定位、身份判定、scope 校验
+    ├── fetch_groups.py 群聊
+    ├── fetch_p2p.py    私聊
+    ├── merge_all.py    合并去重
+    ├── qa_prefilter.py 筛问题 + 配上下文
+    ├── qa_merge.py     聚类计数 → 问答库 md
+    └── split_by_theme.py  可选：按主题手动分片
 ```
 
 ## License
